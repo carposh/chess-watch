@@ -13,6 +13,7 @@ AGENT = {"User-Agent": "astrotoo-watchface/1.0", "Accept": "application/json"}
 WEEK = 7 * 24 * 3600
 SPEEDS = ("rapid", "blitz", "bullet")
 DRAWS = {"agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"}
+SIGNS = {"won": "+", "drawn": "=", "lost": "\u2212"}
 WIDER = 1.2
 WIDTHS = {
     280: 'ijl ',
@@ -90,18 +91,20 @@ def summarize(user, profile, stats, games, now):
     ratings = [stats.get(f"chess_{speed}", {}).get("last", {}).get("rating") for speed in SPEEDS]
     changes = [change(games, speed, rating, user, now) for speed, rating in zip(SPEEDS, ratings)]
     results = [outcome(sides(game, user)[0]["result"]) for game in games if game["end_time"] > now - WEEK]
-    last = "No recent games"
+    last, icon = "No recent games", [" "] * 4
     if games:
         me, rival = sides(games[-1], user)
-        word = {"won": "Won vs", "drawn": "Drew vs", "lost": "Lost to"}[outcome(me["result"])]
-        last = f"{word} {rival['username']}"
+        result = outcome(me["result"])
+        last = rival["username"]
+        icon = ["\u25a0" if result == word else " " for word in SIGNS] + [SIGNS[result]]
     return [
         fit(profile["url"].rsplit("/", 1)[-1], 26, 290),
         *(str(rating) if rating else "--" for rating in ratings),
         *(f"{'+' if value else ''}{value} in 7 days" if value is not None and value >= 0 else " " for value in changes),
         *(f"{value} in 7 days" if value is not None and value < 0 else " " for value in changes),
         *(str(results.count(word)) for word in ("won", "drawn", "lost")),
-        fit(last, 23, 282),
+        fit(last, 23, 240),
+        *icon,
     ]
 
 
