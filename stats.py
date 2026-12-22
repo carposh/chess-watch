@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -37,23 +38,54 @@ WIDTHS = {
 }
 
 
-def fetch(path):
+def fetch(path, read=json.load):
     try:
         with urllib.request.urlopen(urllib.request.Request(f"{API}/{path}", headers=AGENT), timeout=20) as reply:
-            return json.load(reply)
+            return read(reply)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
         raise
 
 
+def speed_of(control):
+    if "/" in control:
+        return "daily"
+    base, _, extra = control.partition("+")
+    length = int(base) + 40 * int(extra or 0)
+    return "bullet" if length < 180 else "blitz" if length < 600 else "rapid"
+
+
+def downloaded_games(path):
+    text = fetch(path, lambda reply: reply.read().decode("utf-8")) or ""
+    games = []
+    for block in re.split(r"^(?=\[Event )", text, flags=re.M):
+        tags = dict(re.findall(r'^\[(\w+) "([^"]*)"\]', block, flags=re.M))
+        if "EndTime" not in tags or "Variant" in tags or not re.fullmatch(r"\d+(\+\d+)?|\d+/\d+", tags["TimeControl"]):
+            continue
+        ended = datetime.strptime(f"{tags['EndDate']} {tags['EndTime']}", "%Y.%m.%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        white, black = {"1-0": ("win", "lose"), "0-1": ("lose", "win")}.get(tags["Result"], ("agreed", "agreed"))
+        games.append({
+            "end_time": int(ended.timestamp()),
+            "time_class": speed_of(tags["TimeControl"]),
+            "rated": True,
+            "rules": "chess",
+            "white": {"username": tags["White"], "rating": int(tags["WhiteElo"]), "result": white},
+            "black": {"username": tags["Black"], "rating": int(tags["BlackElo"]), "result": black},
+        })
+    return games
+
+
 def recent_games(user, now):
     today = datetime.fromtimestamp(now, timezone.utc)
     previous = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
-    games = []
-    for year, month in (previous, (today.year, today.month)):
-        games += (fetch(f"{user}/games/{year}/{month:02}") or {}).get("games", [])
-    return sorted((game for game in games if game["rules"] == "chess"), key=lambda game: game["end_time"])
+    current = f"{user}/games/{today.year}/{today.month:02}"
+    listed = []
+    for path in (f"{user}/games/{previous[0]}/{previous[1]:02}", current):
+        listed += (fetch(path) or {}).get("games", [])
+    games = {game["end_time"]: game for game in downloaded_games(f"{current}/pgn")}
+    games.update({game["end_time"]: game for game in listed})
+    return sorted((game for game in games.values() if game["rules"] == "chess"), key=lambda game: game["end_time"])
 
 
 def outcome(result):
@@ -89,6 +121,11 @@ def fit(text, size, limit):
 
 def summarize(user, profile, stats, games, now):
     ratings = [stats.get(f"chess_{speed}", {}).get("last", {}).get("rating") for speed in SPEEDS]
+    newest = {game["time_class"]: game for game in games}
+    for index, speed in enumerate(SPEEDS):
+        played = stats.get(f"chess_{speed}", {}).get("last", {}).get("date", 0)
+        if speed in newest and newest[speed]["end_time"] > played + 120:
+            ratings[index] = sides(newest[speed], user)[0]["rating"]
     changes = [change(games, speed, rating, user, now) for speed, rating in zip(SPEEDS, ratings)]
     results = [outcome(sides(game, user)[0]["result"]) for game in games if game["end_time"] > now - WEEK]
     last, icon = "No recent games", [" "] * 4
@@ -108,13 +145,17 @@ def summarize(user, profile, stats, games, now):
     ]
 
 
-def main():
-    user, now = os.environ["CHESS_USER"].strip().lower(), time.time()
+def collect(user):
+    now = time.time()
     profile = fetch(user)
     if profile is None:
         raise SystemExit(f"Chess.com has no player called '{user}'")
     values = summarize(user, profile, fetch(f"{user}/stats") or {}, recent_games(user, now), now)
-    data = {"AppName": "Chess", "DispData": [{"AppTitle": str(index), "AppData": value} for index, value in enumerate(values)]}
+    return {"AppName": "Chess", "DispData": [{"AppTitle": str(index), "AppData": value} for index, value in enumerate(values)]}
+
+
+def main():
+    data = collect(os.environ["CHESS_USER"].strip().lower())
     Path("chess.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
